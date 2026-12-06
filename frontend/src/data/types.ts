@@ -31,6 +31,8 @@ export type PageResult = {
 export type ActionResult = {
   ok: boolean
   message: string
+  entry?: EntryRow | Record<string, unknown> | null
+  items?: EntryRow[]
 }
 
 export type OverviewResult = {

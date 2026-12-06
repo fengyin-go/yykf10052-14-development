@@ -14,7 +14,15 @@ class Store:
     def __init__(self):
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # 当前写事务：(连接, {模块名: 该事务内的记录快照})
         self.active = ContextVar("workbench_transaction", default=None)
+        self.bootstrap()
+
+    def connect(self):
+        return sqlite3.connect(self.path, timeout=10)
+
+    def bootstrap(self):
+        """建表并补齐种子模块；已存在的模块记录保持不动。"""
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
@@ -27,23 +35,28 @@ class Store:
                 ],
             )
 
-    def connect(self):
-        return sqlite3.connect(self.path, timeout=10)
-
     @contextmanager
     def edit(self, module):
+        with self.write_many([module]):
+            yield
+
+    @contextmanager
+    def write_many(self, modules):
+        """跨模块原子写：同一连接同一事务内持有多个模块的快照，提交时一次性落库。"""
+        names = list(dict.fromkeys(modules))
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            snapshots = {name: self.read(db, name) for name in names}
+            token = self.active.set((db, snapshots))
             try:
                 yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
             finally:
                 self.active.reset(token)
+            for name, records in snapshots.items():
+                db.execute(
+                    "UPDATE modules SET records=? WHERE name=?",
+                    (json.dumps(records, ensure_ascii=False), name),
+                )
 
     @staticmethod
     def read(db, module):
@@ -53,18 +66,31 @@ class Store:
         return json.loads(row[0]) if row else []
 
     def module_names(self):
-        return sorted(SEED_ROWS)
+        # 下划线开头的是内部台账（回执、交接表），不算业务模块
+        return sorted(name for name in SEED_ROWS if not name.startswith("_"))
 
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, snapshots = active
+            if module in snapshots:
+                return snapshots[module]
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 
     def find(self, module, entry_id):
         return next((row for row in self.rows(module) if row["id"] == entry_id), None)
+
+    def reset_to_seed(self):
+        """把全部模块恢复成种子数据，供测试用例之间隔离。"""
+        import copy
+
+        with self.write_many(list(SEED_ROWS)):
+            _db, snapshots = self.active.get()
+            for name, records in snapshots.items():
+                records.clear()
+                records.extend(copy.deepcopy(SEED_ROWS[name]))
 
     def overview(self):
         with closing(self.connect()) as db:
@@ -72,6 +98,8 @@ class Store:
             for key, encoded in db.execute(
                 "SELECT name, records FROM modules ORDER BY name"
             ):
+                if key.startswith("_"):
+                    continue
                 rows = json.loads(encoded)
                 modules.append(
                     dict(

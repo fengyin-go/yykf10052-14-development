@@ -77,3 +77,29 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 加密机批量清退（hsm × channel 联动）
+
+退役设备支持多选后按整组提交一次清退，逐台处置各自所挂签名通道，相关状态只在
+`app/services/hsm.py`、`app/services/channel.py` 内流转，台账存于下划线开头的内部模块
+（`_retirement` 清退申请、`_handoff` 交接待办、`_receipt` 回执台账），不进入业务模块清单与概览。
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/hsm/retirement` | 多选设备按整组提交清退，body `{ "device_codes": ["M1","M2"] }`；同组重复提交只生效一次，已清退设备跳过且不覆盖原回执 |
+| `GET  /api/hsm/retirement` | 清退申请列表（含清退回执号 RT-NNNN） |
+| `POST /api/hsm/channels/attach` | 通道挂接 `{ "device_code", "channel_code" }`；设备已清退时关联实际清退回执并落到交接待办，挂接不生效 |
+| `GET  /api/hsm/handoff?status=` | 交接待办（原确认待办 / 停接通道 / 迟到挂接），可按状态过滤「暂待核对」 |
+| `GET  /api/hsm/receipts?channel_code=` | 回执台账，可按通道过滤 |
+| `GET  /api/hsm/receipts/{receipt_no}` | 沿原受理号查回单条回执（是否生效、是否结案、关联清退回执） |
+
+清退规则：
+
+- 只停接**已选设备**所挂通道，其他设备（如 M3/Q5）不受影响。
+- 清退前已受理的通道确认（如 Q1）标记「只办原动作」，持原受理号经现有
+  `POST /api/channel/{id}/actions`（`action=通道确认`、`remark=原受理号`）完成最后一次确认，
+  沿原回执结案；非原动作、错误受理号、结案后再办均拒绝。
+- 清退前未受理的通道（如 Q2），新的「通道确认/提交确认」一律拒绝、保留拦截回执，
+  且不会进入可接单状态（保持「已停接」）。
+- 迟到挂接（如 Q3）关联实际清退回执，在交接待办与回执台账两处都可查到结果。
+- 重复执行同一清退申请只生效一次，每台设备只清退一次。

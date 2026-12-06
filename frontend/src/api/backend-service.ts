@@ -38,11 +38,55 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  remark?: string,
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, remark }),
   })
+  return await response.json()
+}
+
+// ---- 加密机批量清退专项 ----
+
+export async function submitRetirement(deviceCodes: string[]): Promise<ActionResult> {
+  const response = await request('/api/hsm/retirement', {
+    method: 'POST',
+    body: JSON.stringify({ device_codes: deviceCodes }),
+  })
+  return await response.json()
+}
+
+export async function listRetirement(): Promise<ActionResult> {
+  const response = await request('/api/hsm/retirement')
+  return await response.json()
+}
+
+export async function attachChannel(
+  deviceCode: string,
+  channelCode: string,
+): Promise<ActionResult> {
+  const response = await request('/api/hsm/channels/attach', {
+    method: 'POST',
+    body: JSON.stringify({ device_code: deviceCode, channel_code: channelCode }),
+  })
+  return await response.json()
+}
+
+export async function listHandoff(status?: string): Promise<ActionResult> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : ''
+  const response = await request(`/api/hsm/handoff${query}`)
+  return await response.json()
+}
+
+export async function listReceipts(channelCode?: string): Promise<ActionResult> {
+  const query = channelCode ? `?channel_code=${encodeURIComponent(channelCode)}` : ''
+  const response = await request(`/api/hsm/receipts${query}`)
+  return await response.json()
+}
+
+export async function getReceipt(receiptNo: string): Promise<ActionResult> {
+  const response = await request(`/api/hsm/receipts/${encodeURIComponent(receiptNo)}`)
   return await response.json()
 }
 
